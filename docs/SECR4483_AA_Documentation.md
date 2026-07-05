@@ -153,23 +153,31 @@ the vector behind the *drug-dosage tampering* in the incident chronology). The k
 
 ## 1.2 Violated Secure-Coding Principles & PDPA 2010 Consequence
 
-**Table 1.2 — Principle Violations mapped to the MediChain Breach & PDPA 2010**
+**Table 1.2 — Secure Coding Principles Violated, Breach Impact, & PDPA 2010 Legal Consequence**
 
-| Principle Violated | Flaw(s) | Breach Manifestation | PDPA 2010 Principle Breached |
-|---|---|---|---|
-| Separation of Data & Command | A | Bulk exfiltration of chronic records via `UNION`-based DB dump | **Security Principle (§9)** — failure to protect PII against unauthorised processing |
-| Context-Aware Output Encoding | B, C | Session hijack of authenticated physicians; reflected payloads | **Security Principle (§9)** |
-| Input Validation Boundaries | D | Auth boundary bypass / memory exhaustion via multi-byte payloads | **Security Principle (§9)** |
-| Cryptographic Primitive Agility | E | MD5 hashes reversed → "ephemeral Physician" accounts approve opioid dispensations | **Security Principle (§9)** + **General Principle (§6)** |
-| Confidentiality via Strong Crypto | F, G | Unencrypted-grade leakage of records + integrity tampering of dosages | **Security Principle (§9)**, **Integrity/Retention** |
-| Secrets Management | G | Hardcoded key in VCS = permanent key compromise | **Security Principle (§9)** |
+| Secure Coding Principle Violated | Flaw(s) | How It Failed | MediChain Breach Manifestation | PDPA 2010 Legal Duty Breached |
+|---|---|---|---|---|
+| **Separation of Data and Command** | A | Raw string concatenation; attacker bytes become SQL grammar tokens | Bulk exfiltration of patient chronic-illness records via `UNION SELECT` on staff_credentials table | Section 9 (Security Principle): Failure to protect personal data (PII) against unauthorised processing and access |
+| **Input Validation at Trust Boundaries** | A, D | No validation of user input before trusted subsystems; multi-byte payloads bypass byte-length guards | SQLi enables full database dump; multi-byte auth bypass enables high-concurrency memory exhaustion | Section 9: Failure to implement practical defensive controls |
+| **Context-Aware Output Encoding** | B, C | Echo statement is context-agnostic; user bytes are not encoded for HTML structural context | Reflected XSS allows session hijacking of authenticated physicians; forged opioid-dispensation approvals | Section 9: Failure to protect against tampering and unauthorised modification of records |
+| **Cryptographic Primitive Agility** | E | MD5 hardcoded, unsalted, non-tunable; no cost factor or upgrade path | Dumped MD5 hashes are GPU-crackable in minutes; recovered keys mint ephemeral "Physician" accounts to approve controlled-substance dosages | Section 9: Failure to ensure authentication integrity; Section 6 (General Principle): Mishandling of credential data |
+| **Defense in Depth / Least Privilege** | A | DB connection runs under root; single flaw reaches all tables | SQLi in patient-search module cascades into full exfiltration of staff credentials | Section 9: Excessive privilege amplifies breach scope |
+| **Confidentiality via Strong Encryption** | F | AES-128-ECB (non-authenticated, deterministic blocks) | Ciphertext block patterns leak plaintext structure; identical diagnosis strings produce identical ciphertext blocks | Section 9: Failure to ensure confidentiality of personal data |
+| **Integrity via Authenticated Encryption** | F | ECB lacks authentication tag; no detection of tampering | Adversary performs block cut-and-paste attacks on ciphertext, altering drug dosages; no integrity check triggers ransomware threat | Section 9: Failure to protect against unauthorised modification |
+| **Secrets Management / Environment Separation** | G | Encryption key hardcoded in source and committed to git | Leaking the repository leaks the vault key forever; attacker can decrypt all historical and future medical payloads | Section 9: Failure to protect cryptographic material against disclosure |
 
-Under the **Malaysian PDPA 2010**, MediChain, as a **data user** processing sensitive
-health data, is bound by the **Security Principle (Section 9)** to take "practical steps"
-to protect personal data from loss, misuse, unauthorised access, or modification. Each
-defect above is a direct, demonstrable failure of that duty — the omission of SAST and
-penetration testing (to meet the 72-hour deadline) constitutes the **gross negligence in
-data custody** that grounds the regulatory fines and litigation described in the case study.
+### PDPA 2010 Legal Framework — Section 9 (Security Principle)
+
+Under the **Malaysian Personal Data Protection Act 2010 (PDPA 2010)**, MediChain Solutions Bhd is classified as a **data user** — an entity that collects, uses, and processes sensitive personal data (chronic illness classification, narcotic prescription dosages, physician authentication tokens).
+
+**Section 9 (Security Principle)** requires MediChain to take **"practical steps"** to protect personal data from loss, misuse, unauthorised access, and modification. "Practical steps" includes:
+
+- Implementing secure software design practices (Separation of Data and Command, Input Validation at Boundaries)
+- Using appropriate cryptographic protections (authenticated encryption, never ECB)
+- Managing secrets securely (environment variables, never hardcoded keys)
+- Applying defense-in-depth (least-privilege DB access, never root)
+
+**Breach Consequence:** The omission of **Static Application Security Testing (SAST)** and **Penetration Testing** — skipped to meet the aggressive 72-hour deployment deadline — is **gross negligence in data custody**. Each of the seven flaws (A–G) is demonstrable evidence of failure to take "practical steps." Under PDPA 2010, this exposes MediChain to regulatory fines from the Personal Data Protection Commissioner (PDPC), civil litigation from affected patients, and criminal liability for executives (including the suspended CIO). The data breach (thousands of unencrypted records brokered on dark-web forums, unauthorized drug-dosage tampering threatening patient safety) is the direct, foreseeable consequence of ignoring these secure-coding principles.
 
 ---
 
