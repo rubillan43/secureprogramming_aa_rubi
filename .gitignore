@@ -1,0 +1,35 @@
+# =====================================================================
+# SECR4483 Secure Programming - Repository Exclusion Rules
+# Purpose: shrink the attack surface by keeping secrets and build noise
+#          out of version-control history.
+# =====================================================================
+
+# --- Runtime secrets (NEVER commit) ---------------------------------
+# The real encryption key, DB password and salts live only in .env on
+# the host. Committing this file is what leaks the vault key forever.
+.env
+.env.*
+!.env.example
+
+# --- Cryptographic material -----------------------------------------
+*.key
+*.pem
+*.p12
+secrets/
+
+# --- Composer / PHP dependencies ------------------------------------
+/vendor/
+composer.lock
+
+# --- PHPUnit build artefacts ----------------------------------------
+.phpunit.result.cache
+.phpunit.cache/
+/build/
+/coverage/
+
+# --- OS / editor cruft ----------------------------------------------
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

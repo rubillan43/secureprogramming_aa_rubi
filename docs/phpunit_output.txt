@@ -1,0 +1,29 @@
+$ date -u
+2026-07-04T20:05:38Z
+$ ./vendor/bin/phpunit --testdox
+PHPUnit 10.5.63 by Sebastian Bergmann and contributors.
+
+Runtime:       PHP 8.4.19
+Configuration: /home/user/secureprogramming_aa_rubi/phpunit.xml
+
+............                                                      12 / 12 (100%)
+
+Time: 00:00.622, Memory: 8.00 MB
+
+Auth Service (MediChain\HealthVault\Tests\AuthService)
+ ✔ Argon 2id hash verifies correct key
+ ✔ Argon 2id hashes are salted
+ ✔ Legacy md 5 hash needs rehash
+ ✔ Ascii key within bounds is valid
+ ✔ Multibyte character boundary uses character count
+
+Crypto Vault (MediChain\HealthVault\Tests\CryptoVault)
+ ✔ Untampered round trip returns original plaintext
+ ✔ Tampered ciphertext throws aead exception
+ ✔ Tampered tag throws aead exception
+ ✔ Encryption is non deterministic across calls
+ ✔ Wrong associated data fails authentication
+ ✔ Truncated package is rejected
+ ✔ Invalid key length is rejected
+
+OK (12 tests, 24 assertions)
