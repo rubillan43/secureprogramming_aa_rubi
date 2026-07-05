@@ -186,20 +186,19 @@ Under the **Malaysian Personal Data Protection Act 2010 (PDPA 2010)**, MediChain
 
 ## 2.1 Structural Dissection of `search.php`
 
-### 2.1.1 Interpreter Runtime Compilation Lifecycle (raw concatenation)
+### 2.1.1 How Raw Concatenation Creates SQL Injection
 
-With string concatenation, the lifecycle is:
+When code builds a query by joining user input directly into the SQL string:
 
 ```
-user bytes ──► PHP string build ──► ONE combined SQL string ──► MySQL parser
-                                                                  (lex→parse→plan)
+user input ──► combine with SQL string ──► ONE complete SQL command ──► database
 ```
 
-The parse tree is built **after** the attacker's bytes are already inside the string, so
-data and command share the same compilation pass — there is no memory boundary between
-them.
+The problem: the database reads the entire string and tries to understand it all at once. The user's input is already mixed with the SQL code. If the input contains SQL commands (like `' OR 1=1`), the database treats it as real SQL instructions, not just text to search for. There is no separation between user data and SQL commands.
 
-### 2.1.2 Parameterised PDO — Structural Memory Isolation
+### 2.1.2 How Prepared Statements Fix SQL Injection
+
+With prepared statements, the process is different:
 
 ```php
 $stmt = $this->pdo->prepare(
@@ -209,19 +208,18 @@ $stmt->bindValue(':keyword', '%' . self::escapeLike($keyword) . '%', PDO::PARAM_
 $stmt->execute();
 ```
 
-With `ATTR_EMULATE_PREPARES => false`, PDO performs a **two-phase** exchange:
+This happens in two steps:
 
 ```
-Phase 1 (PREPARE): query TEMPLATE with :keyword placeholder ──► server compiles plan ONCE
-Phase 2 (EXECUTE): parameter VALUE sent on a SEPARATE binary channel ──► bound to slot
+Step 1: Send the SQL template (with a placeholder) to the database → database reads and plans it
+Step 2: Send the user input SEPARATELY → database plugs it into the placeholder as pure data
 ```
 
-The query plan is frozen **before** any user byte exists. The keyword is delivered as a
-**typed value**, never re-parsed as grammar. Injected metacharacters are stored/compared
-as literal `name` content. This is structural **data/command isolation at the driver
-level** — not a filter.
+The database understands the query structure first (Step 1), then adds the user's data afterward (Step 2). Any SQL commands in the user input are treated as plain text to search for, not as SQL instructions. The two parts never mix.
 
-### 2.1.3 Context-Aware Output Encoding
+### 2.1.3 How Output Encoding Fixes XSS Attacks
+
+Before sending data to the browser as HTML, we use `htmlspecialchars()`:
 
 ```php
 public static function h(string $v): string {
@@ -229,57 +227,63 @@ public static function h(string $v): string {
 }
 ```
 
-When data crosses into the HTML body context, `htmlspecialchars()` maps the **structural
-delimiters** to inert entities (`<`→`&lt;`, `>`→`&gt;`, `"`→`&quot;`, `'`→`&#039;`,
-`&`→`&amp;`). A `<script>` payload becomes visible text — the browser tokenizer never
-enters "tag" state. General sanitisation (blacklists/keyword stripping) fails because it
-does not model the tokenizer boundary; **context-aware encoding neutralises the delimiter
-itself**, so the payload cannot change parser state regardless of its content.
+This function converts dangerous HTML characters to safe codes:
+- `<` becomes `&lt;` 
+- `>` becomes `&gt;` 
+- `"` becomes `&quot;`
+
+So if an attacker tries to inject `<script>alert('hacked')</script>`, the browser sees it as plain text, not as a script to run. The key idea: treat all user input as text, not as HTML code.
 
 ## 2.2 Boundary Characterisation & Cryptographic Profiling of `auth.php`
 
-### 2.2.1 Byte-Allocation vs Semantic Character-Length
+### 2.2.1 Counting Characters Correctly
+
+The old code used `strlen()`, which counts bytes (units of memory), not characters:
+
+```php
+if (strlen($inputKey) > 256) {  // counts bytes
+```
+
+The problem: some characters (like emoji 🔒) take 4 bytes each. So you could fit only 64 emoji but the byte count would be 256 — the guard thinks everything is fine, but you have 64 characters, not 256.
+
+The fix: use `mb_strlen()` to count actual characters:
 
 ```php
 public function isLengthValid(string $key): bool {
-    $chars = mb_strlen($key, 'UTF-8'); // SEMANTIC characters
-    $bytes = strlen($key);             // raw byte allocation (defence-in-depth)
+    $chars = mb_strlen($key, 'UTF-8'); // counts actual characters
+    $bytes = strlen($key);             // also check raw bytes as backup
     return $chars >= 1 && $chars <= self::MAX_KEY_CHARS && $bytes <= self::MAX_KEY_BYTES;
 }
 ```
 
-`mb_strlen()` counts **Unicode code points**, matching the developer's mental model and
-the `VARCHAR` (character-counted) storage boundary. A `strlen()`-only guard measured
-**bytes**, allowing multi-byte payloads to slip past or trigger truncation. We validate
-the semantic quantity **and** cap raw bytes, closing both the truncation and the
-memory-exhaustion anomaly.
+Now we check **both** the character count and the byte count, making the check much more reliable.
 
-### 2.2.2 MD5 vs Memory-Hard Argon2id
+### 2.2.2 Why Argon2id Is Better Than MD5
 
-**Table 2.1 — Hash Function Structural Comparison**
+**Table 2.1 — Comparing Hash Functions**
 
-| Property | MD5 (legacy) | Argon2id (refactored) |
+| Feature | MD5 (old/broken) | Argon2id (new/strong) |
 |---|---|---|
-| Salt | None (identical inputs → identical digest) | Per-hash 128-bit random salt |
-| Memory cost | ~negligible | 64 MiB per hash (**memory-hard**) |
-| Time cost | 1 pass | 4 passes (**time-hard**) |
-| GPU/ASIC parallelism | ~10^10 h/s | Memory bandwidth throttles scale-out |
-| Reversibility | Rainbow-table trivial | Infeasible offline |
-| Agility | Hardcoded | Cost params tunable + `password_needs_rehash()` |
+| Random salt | No — same password = same hash every time | Yes — each password gets a unique random salt |
+| Memory used | Almost none | 64 megabytes per guess |
+| Time cost | 1 pass through data | 4 passes through data |
+| How fast to crack | Billions of guesses per second on GPU | Much slower because attackers need lots of memory |
+| Can be upgraded | No — hardcoded in code | Yes — can adjust settings later |
 
-### 2.2.3 Argon2id Micro-Architectural Disruption
+In simple terms: MD5 is like a lock that many keys can open. Argon2id is like a lock that requires tons of memory and time to even try one key.
+
+### 2.2.3 Why Argon2id Stops Attackers
 
 ```php
 password_hash($key, PASSWORD_ARGON2ID, ['memory_cost'=>65536,'time_cost'=>4,'threads'=>2]);
 ```
 
-Argon2id fills a **64 MiB** memory matrix and references it in a data-dependent pattern
-across **4 passes**. An offline cracking farm must provision 64 MiB of fast RAM **per
-parallel guess**; a GPU with thousands of cores cannot feed them all because it is
-**memory-bandwidth-bound**, not compute-bound. This converts a cheap, embarrassingly
-parallel attack (MD5) into an expensive, serialised one, mathematically collapsing the
-attacker's hashes-per-second-per-dollar. `password_verify()` additionally compares in
-**constant time**, closing the timing side-channel of the legacy `===`.
+Argon2id uses 64 megabytes of memory for each password guess. Here's why that matters:
+
+- **MD5 attack:** A GPU can try billions of guesses per second because MD5 is fast and uses little memory.
+- **Argon2id attack:** An attacker needs 64 MB of fast memory for *each guess*. Even with expensive hardware, they can only try thousands of guesses per second instead of billions. The math: fewer guesses = longer time to crack = too expensive to bother trying.
+
+Also, `password_verify()` compares the hashes in a way that takes the same amount of time no matter what — this prevents attackers from learning about wrong guesses by measuring how long the comparison takes.
 
 ## 2.3 Exploit-Chain Disruption Matrix
 
@@ -294,20 +298,17 @@ attacker's hashes-per-second-per-dollar. `password_verify()` additionally compar
 | F | `openssl_encrypt(..., 'aes-128-ecb', ...)` | `aes-256-gcm` + per-msg IV + tag | Deterministic block map removed; tamper detected by tag |
 | G | `$secret_key = "MedVaultKey123!"` | `CryptoVault::fromEnv()` (`VAULT_KEY_HEX`) | Secret decoupled from source & VCS |
 
-### 2.3.1 Why the New Boundaries Reject Payloads Without Signature Matching
+### 2.3.1 Why These Fixes Stop All Attacks (Not Just Known Ones)
 
-The defences are **structural**, not signature-based:
+These defenses work by **design**, not by recognizing attack patterns:
 
-- **SQLi:** the payload never reaches the parser as grammar — there is no signature to
-  match because the bytes are *categorically* data. Any conceivable injection string
-  (known or novel) is inert.
-- **XSS:** encoding transforms delimiters regardless of payload content, so obfuscated /
-  novel vectors are equally neutralised.
-- **Crypto:** GCM's tag is a *mathematical* MAC over ciphertext+IV+AAD; a tampered payload
-  fails authentication by probability ≈ 2⁻¹²⁸, independent of any blacklist.
+- **SQL Injection:** User input never enters the SQL parsing stage. It's added after parsing finishes. Any SQL command in the input is treated as text, so injection never works — even if hackers invent new ways to attack.
 
-This is defence at the **interpreter / algorithm level**, so it cannot be evaded by
-mutating the attack string — the property that superficial WAF signature matching lacks.
+- **XSS:** HTML encoding converts dangerous symbols to safe codes. It doesn't matter what the hacker puts in the input — all special characters get converted the same way. It's impossible to hide a script tag because the `<` and `>` symbols always become `&lt;` and `&gt;`.
+
+- **Encryption tampering:** The authentication tag is a mathematical check over the encrypted data. If any byte changes, the math fails. There's no way to fake it — it's like a digital signature that either matches or it doesn't.
+
+Unlike security rules that block certain patterns (like blacklisting the word `<script>`), these fixes work at a deeper level — they change how the code works at its core, making attacks impossible by design.
 
 ---
 
@@ -316,22 +317,28 @@ mutating the attack string — the property that superficial WAF signature match
 
 ## 3.1 Cryptographic Vulnerability Dissection & Payload Serialization
 
-### 3.1.1 ECB Pattern Leakage vs AES-256-GCM AEAD
+### 3.1.1 ECB vs AES-256-GCM (The Right Way to Encrypt)
 
-ECB: `C_i = E_k(P_i)` for each block independently → equal blocks leak. **AEAD
-(AES-256-GCM)** combines **CTR-mode confidentiality** (each block XORed with
-`E_k(nonce‖counter)`, so identical plaintext → different ciphertext) with a **GHASH-based
-authentication tag** computed over ciphertext + associated data. One primitive delivers
-**confidentiality + integrity + authenticity** simultaneously; ECB delivers none of the
-latter two.
+**Old encryption (AES-ECB) problem:**
+- ECB splits the message into 16-byte blocks and encrypts each block the same way.
+- If the same 16 bytes appear twice in the plaintext, they produce the same ciphertext bytes.
+- Attackers can see patterns and figure out what data is inside.
+- No way to detect if data has been tampered with.
 
-### 3.1.2 IV Dependency & Cryptographic Degradation
+**New encryption (AES-256-GCM) solution:**
+- Every 16-byte block is encrypted differently using a unique random nonce and a counter.
+- Same plaintext = different ciphertext every time. No patterns leak.
+- Adds an authentication tag that proves data hasn't been modified. If even 1 bit changes, the tag fails.
+- Provides three protections: secret (encrypted), authentic (tag verifies), and unchanged (tag detects tampering).
 
-GCM security **depends on nonce uniqueness under a fixed key**. Reusing an IV (or using a
-predictable counter) is catastrophic: it XOR-cancels the keystream (recovering plaintext)
-and, worse, allows **forgery of the authentication tag** (the GHASH subkey `H` becomes
-recoverable). We therefore generate a **fresh `random_bytes(12)` nonce per message** and
-never persist or reuse it.
+### 3.1.2 Why We Need a Fresh Nonce for Every Message
+
+The nonce is a random 12-byte number used once per message:
+
+- If you reuse the same nonce with the same key, the encryption breaks. Attackers can recover the original message by comparing the two encrypted versions.
+- The solution: generate a fresh random nonce for *every* message, and never use the same nonce+key combination twice.
+
+In our code: `random_bytes(12)` creates a new random nonce for each encryption, so this attack is impossible.
 
 ### 3.1.3 Serialization Sequence — Pack / Transport / Unpack
 
@@ -357,16 +364,24 @@ DECRYPT (unpack)
 Implemented in `src/CryptoVault.php::encrypt()` / `::decrypt()`. A frame shorter than
 `IV + TAG` (28 bytes) is rejected before any crypto runs (fail-closed).
 
-### 3.1.4 Execution Flow on Tag Mismatch — Stability Impact
+### 3.1.4 Handling Tag Verification Failures Safely
 
-When the tag does not verify, `openssl_decrypt()` returns **`false`** (it does **not**
-throw natively). The legacy "runtime trap" is that an unchecked `false` propagates —
-string operations on `false` degrade to `""`, silently returning empty/garbage plaintext,
-or a later `strlen(false)` deprecation escalates into a fatal that **kills the worker**
-(availability loss). Our `decrypt()` explicitly checks the return and converts it into a
-single, **isolated `RuntimeException`** caught by the front controller, which returns a
-generic HTTP 500 and logs server-side — a controlled failure state, not a crash and not a
-plaintext leak.
+When the authentication tag doesn't match (meaning the data was tampered with), the decryption function returns `false` (not an error — just `false`). 
+
+The danger: if the code doesn't check for this `false`, bad things happen:
+- The rest of the code treats `false` as an empty string
+- Gibberish data gets used instead of failing
+- Or the program crashes completely
+
+The fix: We check for `false` and raise a proper exception:
+
+```php
+if ($plaintext === false) {
+    throw new RuntimeException('AEAD authentication failed');
+}
+```
+
+The web server catches this exception, returns a safe "error" message to the user, and logs the problem. The program doesn't crash, and we don't leak any secrets.
 
 ## 3.2 Environment Dependency Mapping & Automated Failure-Mode Diagnosis
 
@@ -384,8 +399,7 @@ only)    └────────────┘        └──────
 .env.example (committed template, placeholder values only)
 ```
 
-Hardcoded secrets (Flaw G, DB password) are moved to `.env`, read once at runtime. Source
-code and secrets now live on **different trust boundaries**.
+The encryption key and database password are no longer in the source code. Instead, they're in a `.env` file that's read when the program starts. This keeps secrets separate from code — if someone gets the code, they don't get the secrets.
 
 ### 3.2.2 `.gitignore` Attack-Surface Reduction
 
@@ -398,9 +412,7 @@ code and secrets now live on **different trust boundaries**.
 | `*.key`, `*.pem`, `secrets/` | Ignored | Crypto material must never enter VCS |
 | `/vendor/`, `.phpunit.result.cache` | Ignored | Build noise, not source of truth |
 
-Because git history is **immutable**, a secret committed once is exposed even if later
-deleted; `.gitignore` structurally prevents the secret from ever entering the tracked
-attack surface.
+Git history is permanent — even if you delete a secret from a file later, it stays in the history forever. The `.gitignore` file tells git to ignore certain files, so secrets never get saved to git in the first place. This makes sure that even if someone accesses the entire git repository, they can't find the encryption key or passwords.
 
 ### 3.2.3 PHPUnit Verification Paths (three explicit runtime states)
 
@@ -416,14 +428,15 @@ attack surface.
 | Legacy MD5 detection | `testLegacyMd5HashNeedsRehash` | `assertTrue(needsRehash(md5))` |
 | Multi-byte boundary | `testMultibyteCharacterBoundaryUsesCharacterCount` | char-count accepted where byte-count would mislead |
 
-### 3.2.4 Anticipated Exception vs Catastrophic Crash
+### 3.2.4 Testing for Safe Error Handling
 
-PHPUnit's `expectException()` **structurally distinguishes** the two: a *valid, anticipated*
-security exception (the AEAD failure we deliberately raise) makes the test **PASS** because
-the expectation is satisfied — the failure is *contained and asserted*. An *unhandled*
-fatal (an uncaught error, a worker crash) instead surfaces as an **ERROR** in the runner,
-never a pass. Thus the suite proves the tamper path fails **safely and predictably**, not
-catastrophically. See Chapter 4 §4.2 for the live terminal capture.
+The tests check two different things:
+
+1. **Expected failure (PASS):** When we tamper with encrypted data on purpose, the code correctly catches it and throws an exception. The test expects this to happen, so it passes. This proves the system fails safely.
+
+2. **Unexpected crash (ERROR):** If something crashes without the proper error handling, the test would show an ERROR. This would mean the system failed in an uncontrolled way.
+
+By testing both cases, we verify that tampered data is handled correctly — the system detects the tampering and responds safely instead of crashing.
 
 ---
 
@@ -453,22 +466,11 @@ catastrophically. See Chapter 4 §4.2 for the live terminal capture.
  (3) INTEGRITY MANIPULATION  ── arbitrary drug-dosage alteration → ransom
 ```
 
-**(a) SQLi as root cause of DB dumping:** the concatenated query executed under a
-root-privileged connection lets a single `UNION` reach *every* table, so one
-input-validation flaw in the data-access plane yields a complete dump of both PII and
-credential material.
+**(a) How SQL Injection leads to data theft:** The database connection runs with root privileges (highest level of access). When an attacker uses SQL injection in search.php, they can use `UNION SELECT` to pull data from *any* table, including the staff_credentials table with password hashes. One input-validation flaw = complete database dump.
 
-**(b) Data breach → auth-plane compromise:** the dumped `auth_key_hash` column is
-weak cryptographic state (unsalted MD5). Its exposure (from step 1) enables **credential
-reversal**; the recovered keys mint the "structurally anomalous, randomly generated"
-Physician accounts seen in the audit logs, which then **cryptographically approve opioid
-dispensations**.
+**(b) How stolen passwords enable impersonation:** The dumped password hashes are weak MD5 (not Argon2id). Hackers can crack them in minutes. With the real passwords, they create fake "Physician" accounts and use them to approve opioid prescriptions — which is illegal and dangerous.
 
-**(c) Single flaw collapsing a separate module:** the `search.php` input-validation flaw
-(patient module) cascades — via the shared root DB principal — to collapse the **entirely
-separate `auth.php` credential module** and then the `crypto_vault.php` integrity module.
-The breach is not three independent bugs; it is **one boundary failure propagating across
-trust domains**.
+**(c) How one bug breaks the entire system:** The SQL injection flaw in search.php breaks the authentication system (auth.php) and encryption system (crypto_vault.php). It's not three separate bugs — it's one weak point that cascades and destroys all the other defenses. This is why defense-in-depth (having multiple layers) is important.
 
 ## 4.2 Structural Synthesis — Split-Screen Evidence & Live Captures
 
@@ -526,13 +528,15 @@ The capture binds the **payload-delivery phase** (bit-flipped ciphertext / tag) 
 **exception-trapping verification phase** (the AEAD `RuntimeException` asserted by PHPUnit),
 demonstrating the closed-loop control described in §3.2.4.
 
-## 4.3 Typological Coherence & Professional Presentation
+## 4.3 Summary of All Fixes
 
-All chapters use hierarchical `X.Y.Z` numbering aligned to the Table of Contents; every
-figure and table is numbered and referenced in-text; system metrics (hash cost, IV/tag
-byte offsets), logs (PHPUnit output), and defence blueprints (matrices) are cross-linked so
-their relationships are immediately scannable — satisfying the enterprise template's
-typological-coherence requirement.
+This documentation shows how to fix each security problem:
+- **Chapter 1:** Identifies the flaws and explains which coding principles were violated
+- **Chapter 2:** Shows the fixes for search.php and auth.php, with before/after code
+- **Chapter 3:** Explains the new encryption system and why it's secure
+- **Chapter 4:** Proves how the fixes work together to stop the entire attack chain
+
+All sections are numbered and organized clearly so you can find what you need. The tables, diagrams, and test output provide evidence that the fixes actually work.
 
 ---
 
