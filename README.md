@@ -4,7 +4,7 @@ Post-incident hardening of the three MediChain breach-vector files —
 `search.php`, `auth.php`, `crypto_vault.php` — for the *HealthVault-API Supply Chain
 Compromise* case study.
 
-> **Full technical write-up:** [`docs/SECR4483_AA_Documentation.md`](docs/SECR4483_AA_Documentation.md)
+> **Full technical report:** [`docs/SECR4483_AA_Documentation.docx`](docs/SECR4483_AA_Documentation.docx)
 > (Chapters 1–4 mapping directly to Questions 1–4).
 
 ## Repository Layout
@@ -29,9 +29,7 @@ Compromise* case study.
 │   ├── CryptoVaultTest.php # AEAD lifecycle: roundtrip, tamper→exception, IV uniqueness
 │   └── AuthServiceTest.php # Argon2id integrity + multi-byte boundary
 ├── docs/
-│   ├── SECR4483_AA_Documentation.md
-│   ├── phpunit_output.txt  # verbatim green test capture
-│   └── VIDEO_SCRIPT.md     # 3-minute presentation script (Q5)
+│   └── SECR4483_AA_Documentation.docx   # Full technical report (Chapters 1–4)
 ├── schema.sql              # Original DB schema + seed (unchanged)
 ├── schema_migration.sql    # Adds Argon2id column + least-privilege DB user
 ├── .env.example            # Config template (no live secrets)
@@ -68,10 +66,3 @@ Expected result: **`OK (12 tests, 24 assertions)`**.
 mysql < schema.sql
 mysql < schema_migration.sql
 ```
-
-## Notes for Submission (student to complete)
-
-- Fill in **name / matric / section** on the front page of the documentation.
-- Record and paste the **YouTube (unlisted)** link (script in `docs/VIDEO_SCRIPT.md`).
-- Attach a **screenshot** of the green PHPUnit run in the PDF.
-- Generate the **Turnitin** report separately.
